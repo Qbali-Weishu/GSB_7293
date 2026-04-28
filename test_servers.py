@@ -85,22 +85,36 @@ class TestServer:
             return False
     
     def _verify_udp_port(self) -> bool:
-        """验证UDP端口是否真的在监听"""
-        try:
-            test_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            test_sock.settimeout(1.0)
-            
-            test_sock.sendto(b'TEST_PING', ('127.0.0.1', self.port))
-            
+        """验证UDP端口是否真的在监听
+        
+        UDP是无连接的，需要多次尝试来确保可靠性
+        """
+        max_attempts = 3
+        timeout_per_attempt = 0.5
+        
+        for attempt in range(max_attempts):
             try:
-                data, _ = test_sock.recvfrom(1024)
-                test_sock.close()
-                return data == b'PONG'
-            except socket.timeout:
-                test_sock.close()
-                return self.ready
-        except Exception:
-            return self.ready
+                test_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                test_sock.settimeout(timeout_per_attempt)
+                
+                test_sock.sendto(b'PING', ('127.0.0.1', self.port))
+                
+                try:
+                    data, _ = test_sock.recvfrom(1024)
+                    test_sock.close()
+                    if data == b'PONG':
+                        return True
+                except socket.timeout:
+                    test_sock.close()
+                    continue
+                except ConnectionResetError:
+                    test_sock.close()
+                    continue
+                    
+            except Exception:
+                continue
+        
+        return False
     
     def start(self, timeout: float = 5.0) -> bool:
         """启动服务线程，并验证端口真的在监听
