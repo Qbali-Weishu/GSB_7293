@@ -1,0 +1,17 @@
+# 目标列表文件格式: host:port 每行一个
+# 支持注释行（以#开头）和空行
+
+# 本地测试端口（将由test_servers.py启动）
+localhost:18080
+localhost:18081
+localhost:18082
+localhost:18083
+localhost:18084
+
+# 一个不存在的端口（用于测试失败检测）
+localhost:19999
+
+# 示例：其他服务器
+# 192.168.1.100:22
+# example.com:80
+# example.com:443
