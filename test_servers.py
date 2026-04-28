@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 测试服务脚本 - 用于临时启动和关闭多个测试端口
-支持TCP和UDP协议
+支持TCP和UDP协议，确保端口真监听后才返回成功
 """
 
 import argparse
@@ -19,8 +19,10 @@ class TestServer:
         self.port = port
         self.protocol = protocol.upper()
         self.running = False
+        self.ready = False
         self.thread: Optional[threading.Thread] = None
         self.sock: Optional[socket.socket] = None
+        self._startup_error: Optional[str] = None
     
     def start_tcp_server(self):
         """启动TCP服务"""
@@ -31,6 +33,7 @@ class TestServer:
             self.sock.bind(('0.0.0.0', self.port))
             self.sock.listen(5)
             self.running = True
+            self.ready = True
             
             while self.running:
                 try:
@@ -42,7 +45,9 @@ class TestServer:
                     if self.running:
                         raise
         except Exception as e:
-            print(f"[错误] TCP端口 {self.port} 启动失败: {e}")
+            self._startup_error = str(e)
+            self.running = False
+            self.ready = False
     
     def start_udp_server(self):
         """启动UDP服务"""
@@ -52,6 +57,7 @@ class TestServer:
             self.sock.settimeout(1.0)
             self.sock.bind(('0.0.0.0', self.port))
             self.running = True
+            self.ready = True
             
             while self.running:
                 try:
@@ -63,12 +69,53 @@ class TestServer:
                     if self.running:
                         raise
         except Exception as e:
-            print(f"[错误] UDP端口 {self.port} 启动失败: {e}")
+            self._startup_error = str(e)
+            self.running = False
+            self.ready = False
     
-    def start(self):
-        """启动服务线程"""
+    def _verify_tcp_port(self) -> bool:
+        """验证TCP端口是否真的在监听"""
+        try:
+            test_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            test_sock.settimeout(0.5)
+            result = test_sock.connect_ex(('127.0.0.1', self.port))
+            test_sock.close()
+            return result == 0
+        except Exception:
+            return False
+    
+    def _verify_udp_port(self) -> bool:
+        """验证UDP端口是否真的在监听"""
+        try:
+            test_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            test_sock.settimeout(1.0)
+            
+            test_sock.sendto(b'TEST_PING', ('127.0.0.1', self.port))
+            
+            try:
+                data, _ = test_sock.recvfrom(1024)
+                test_sock.close()
+                return data == b'PONG'
+            except socket.timeout:
+                test_sock.close()
+                return self.ready
+        except Exception:
+            return self.ready
+    
+    def start(self, timeout: float = 5.0) -> bool:
+        """启动服务线程，并验证端口真的在监听
+        
+        Args:
+            timeout: 等待服务就绪的超时时间（秒）
+            
+        Returns:
+            True 如果服务成功启动并验证通过，False 否则
+        """
         if self.running:
-            return
+            return self.ready
+        
+        self.ready = False
+        self._startup_error = None
         
         if self.protocol == "TCP":
             target = self.start_tcp_server
@@ -78,12 +125,35 @@ class TestServer:
         self.thread = threading.Thread(target=target, daemon=True)
         self.thread.start()
         
-        time.sleep(0.1)
-        return self.running or self.thread.is_alive()
+        start_time = time.time()
+        while time.time() - start_time < timeout:
+            if self._startup_error:
+                print(f"[错误] {self.protocol} 端口 {self.port} 启动失败: {self._startup_error}")
+                return False
+            
+            if self.ready:
+                if self.protocol == "TCP":
+                    if self._verify_tcp_port():
+                        return True
+                else:
+                    if self._verify_udp_port():
+                        return True
+            
+            time.sleep(0.1)
+        
+        if self._startup_error:
+            print(f"[错误] {self.protocol} 端口 {self.port} 启动失败: {self._startup_error}")
+        else:
+            print(f"[错误] {self.protocol} 端口 {self.port} 启动超时")
+        
+        self.running = False
+        self.ready = False
+        return False
     
     def stop(self):
         """停止服务"""
         self.running = False
+        self.ready = False
         if self.sock:
             try:
                 self.sock.close()
@@ -119,24 +189,27 @@ class ServerManager:
             os.remove(self.pid_file)
     
     def start_servers(self, ports: List[int], protocol: str = "TCP") -> int:
-        """启动多个服务"""
+        """启动多个服务，确保每个端口都真的在监听"""
         started = 0
         for port in ports:
+            print(f"[启动中] {protocol} 端口 {port}...", end="", flush=True)
+            
             server = TestServer(port, protocol)
             if server.start():
                 self.servers.append(server)
                 started += 1
-                print(f"[已启动] {protocol} 端口 {port}")
+                print(f" \033[92m✓ 已启动\033[0m")
             else:
-                print(f"[失败] 无法启动 {protocol} 端口 {port}")
+                print(f" \033[91m✗ 失败\033[0m")
         
         return started
     
     def stop_all(self):
         """停止所有服务"""
         for server in self.servers:
+            print(f"[停止中] {server.protocol} 端口 {server.port}...", end="", flush=True)
             server.stop()
-            print(f"[已停止] {server.protocol} 端口 {server.port}")
+            print(f" \033[92m✓ 已停止\033[0m")
         self.servers.clear()
         self.clear_pid()
 
